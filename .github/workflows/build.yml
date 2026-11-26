@@ -30,8 +30,8 @@ jobs:
                   applicationId 'com.pinskin.lsp'
                   minSdk 26
                   targetSdk 33
-                  versionCode 6
-                  versionName '1.5'
+                  versionCode 7
+                  versionName '1.6'
               }
               buildTypes {
                   release { minifyEnabled false }
@@ -583,7 +583,9 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.os.SystemClock;
+          import android.view.MotionEvent;
           import android.view.View;
+          import android.view.ViewGroup;
 
           import java.lang.ref.WeakReference;
           import java.util.Enumeration;
@@ -688,6 +690,7 @@ jobs:
                   if (!"com.android.systemui".equals(lpp.packageName)) return;
 
                   final StringBuilder st = new StringBuilder();
+                  final java.util.List<Class<?>> keyClasses = new java.util.ArrayList<>();
                   int hooked = 0;
                   for (String name : KEY_CLASSES) {
                       Class<?> found = XposedHelpers.findClassIfExists(name, lpp.classLoader);
@@ -697,6 +700,7 @@ jobs:
                           continue;
                       }
                       final Class<?> cls = found;
+                      keyClasses.add(cls);
                       XposedBridge.hookAllConstructors(cls, new XC_MethodHook() {
                           @Override
                           protected void afterHookedMethod(MethodHookParam param) {
@@ -718,6 +722,29 @@ jobs:
                       XposedBridge.log(TAG + "hooked constructors of " + name);
                   }
                   if (hooked == 0) st.append("похожие классы: ").append(candidates(lpp));
+
+                  if (!keyClasses.isEmpty()) {
+                      try {
+                          XposedHelpers.findAndHookMethod(ViewGroup.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                              @Override
+                              protected void beforeHookedMethod(MethodHookParam param) {
+                                  try {
+                                      Object o = param.thisObject;
+                                      for (Class<?> k : keyClasses) {
+                                          if (k.isInstance(o)) {
+                                              PressAnim.onTouch((View) o, (MotionEvent) param.args[0], cached);
+                                              return;
+                                          }
+                                      }
+                                  } catch (Throwable t) {
+                                      XposedBridge.log(TAG + "touch hook: " + t);
+                                  }
+                              }
+                          });
+                      } catch (Throwable t) {
+                          XposedBridge.log(TAG + "touch hook failed: " + t);
+                      }
+                  }
 
                   final String status = st + " | " + Build.MANUFACTURER + " " + Build.MODEL
                           + " | " + Build.DISPLAY + " | Android " + Build.VERSION.RELEASE;
@@ -774,9 +801,6 @@ jobs:
           cat > 'app/src/main/java/com/pinskin/lsp/KeyStyler.java' <<'PINSKIN_EOF'
           package com.pinskin.lsp;
 
-          import android.animation.AnimatorSet;
-          import android.animation.ObjectAnimator;
-          import android.animation.StateListAnimator;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.Outline;
@@ -787,8 +811,6 @@ jobs:
           import android.view.View;
           import android.view.ViewGroup;
           import android.view.ViewOutlineProvider;
-          import android.view.animation.DecelerateInterpolator;
-          import android.view.animation.OvershootInterpolator;
           import android.widget.TextView;
 
           import java.util.ArrayList;
@@ -931,26 +953,7 @@ jobs:
                   float by = c.stretchY / 100f * small;
                   key.setScaleX(bx);
                   key.setScaleY(by);
-                  if (c.pressAnim) {
-                      // Нажатие: кнопка быстро вырастает, при отпускании пружинисто возвращается
-                      float pk = 1f + Math.max(4, Math.min(30, c.pressPop)) / 100f;
-                      AnimatorSet dnSet = new AnimatorSet();
-                      dnSet.playTogether(ObjectAnimator.ofFloat(key, View.SCALE_X, bx * pk),
-                              ObjectAnimator.ofFloat(key, View.SCALE_Y, by * pk));
-                      dnSet.setDuration(90);
-                      dnSet.setInterpolator(new DecelerateInterpolator());
-                      AnimatorSet upSet = new AnimatorSet();
-                      upSet.playTogether(ObjectAnimator.ofFloat(key, View.SCALE_X, bx),
-                              ObjectAnimator.ofFloat(key, View.SCALE_Y, by));
-                      upSet.setDuration(260);
-                      upSet.setInterpolator(new OvershootInterpolator(2.5f));
-                      StateListAnimator sla = new StateListAnimator();
-                      sla.addState(new int[]{android.R.attr.state_pressed}, dnSet);
-                      sla.addState(new int[]{}, upSet);
-                      key.setStateListAnimator(sla);
-                  } else {
-                      key.setStateListAnimator(null);
-                  }
+                  if (c.pressAnim) key.setStateListAnimator(null);   // сам эффект рисует PressAnim по касанию
                   key.setAlpha(c.opacity / 100f);
                   if (c.noClip || c.pressAnim) {
                       View cur = key;
@@ -1026,6 +1029,7 @@ jobs:
               private TextView diagView;
               private OverlayLayer overlayLayer;
               private View previewCard;
+              private Cfg lastCfg;
               private final ImageView[] keyThumbs = new ImageView[10];
               private final TextView[] keyThumbTxt = new TextView[10];
               private TextView[] shapeChips;
@@ -1790,7 +1794,8 @@ jobs:
                       inner.addView(digit);
                       inner.addView(letters);
                       key.addView(inner, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-                      key.setClickable(true);   // чтобы в превью можно было попробовать анимацию нажатия
+                      key.setClickable(true);   // иначе кнопка не получит продолжение касания (UP) и анимация не вернётся
+                      key.setOnTouchListener((kv, ev) -> { PressAnim.onTouch(kv, ev, lastCfg); return false; });
                       keys.add(key);
                       grid.addView(key, lp);
                   }
@@ -1808,6 +1813,7 @@ jobs:
               private void refresh() {
                   Cfg c = Cfg.from(sp);
                   c.enabled = true; // в превью всегда показываем стиль
+                  lastCfg = c;
                   for (View k : keys) KeyStyler.apply(k, c);
                   if (overlayLayer != null) overlayLayer.reload();
               }
@@ -2215,6 +2221,46 @@ jobs:
                   @Override public void setAlpha(int a) {}
                   @Override public void setColorFilter(ColorFilter f) {}
                   @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+              }
+          }
+          PINSKIN_EOF
+          mkdir -p 'app/src/main/java/com/pinskin/lsp'
+          cat > 'app/src/main/java/com/pinskin/lsp/PressAnim.java' <<'PINSKIN_EOF'
+          package com.pinskin.lsp;
+
+          import android.os.SystemClock;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
+
+          import java.util.WeakHashMap;
+
+          /** Анимация нажатия кнопки: запускается самим касанием, а не состоянием «pressed» (оно приходит с задержкой). */
+          public final class PressAnim {
+              private PressAnim() {}
+
+              private static final long MIN_HOLD_MS = 80;
+              private static final WeakHashMap<View, Long> DOWN = new WeakHashMap<>();
+
+              public static void onTouch(View key, MotionEvent e, Cfg c) {
+                  if (c == null || !c.enabled || !c.pressAnim) return;
+                  int a = e.getActionMasked();
+                  float small = c.small ? 0.8f : 1f;
+                  float bx = c.stretchX / 100f * small;
+                  float by = c.stretchY / 100f * small;
+                  if (a == MotionEvent.ACTION_DOWN) {
+                      DOWN.put(key, SystemClock.uptimeMillis());
+                      float pk = 1f + Math.max(4, Math.min(30, c.pressPop)) / 100f;
+                      key.animate().cancel();
+                      key.animate().setStartDelay(0).scaleX(bx * pk).scaleY(by * pk)
+                              .setDuration(80).setInterpolator(new DecelerateInterpolator()).start();
+                  } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                      Long t0 = DOWN.remove(key);
+                      long held = t0 == null ? MIN_HOLD_MS : SystemClock.uptimeMillis() - t0;
+                      key.animate().setStartDelay(Math.max(0L, MIN_HOLD_MS - held)).scaleX(bx).scaleY(by)
+                              .setDuration(260).setInterpolator(new OvershootInterpolator(2.5f)).start();
+                  }
               }
           }
           PINSKIN_EOF
