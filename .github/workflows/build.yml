@@ -30,8 +30,8 @@ jobs:
                   applicationId 'com.pinskin.lsp'
                   minSdk 26
                   targetSdk 33
-                  versionCode 5
-                  versionName '1.4'
+                  versionCode 6
+                  versionName '1.5'
               }
               buildTypes {
                   release { minifyEnabled false }
@@ -182,6 +182,8 @@ jobs:
 
               public static final String K_HIDE_DIGITS = "hideDigits";
               public static final String K_CUSTOM_LBL = "customLabels";
+              public static final String K_PRESS_ANIM = "pressAnim";
+              public static final String K_PRESS_POP = "pressPop";   // 4..30 % на сколько кнопка вырастает при нажатии
               public static final String K_KEYIMG_ON = "keyImgOn";
               public static final String K_KEYIMG = "kimg";      // kimg0..kimg9: своя картинка на кнопке цифры
               public static final String K_LBL = "lbl";          // lbl0..lbl9: своя надпись вместо цифры (до 2 знаков)
@@ -195,6 +197,8 @@ jobs:
               public boolean hideDigits, customLabels;
               public final String[] labels = new String[10];
               public boolean keyImgOn;
+              public boolean pressAnim;
+              public int pressPop;
               public final String[] keyImages = new String[10];
 
               interface Source {
@@ -249,6 +253,8 @@ jobs:
                   c.customLabels = sp.b(K_CUSTOM_LBL, false);
                   for (int i = 0; i < 10; i++) c.labels[i] = sp.s(K_LBL + i, "");
                   c.keyImgOn = sp.b(K_KEYIMG_ON, true);
+                  c.pressAnim = sp.b(K_PRESS_ANIM, false);
+                  c.pressPop = sp.i(K_PRESS_POP, 12);
                   for (int i = 0; i < 10; i++) c.keyImages[i] = sp.s(K_KEYIMG + i, "");
                   return c;
               }
@@ -768,6 +774,9 @@ jobs:
           cat > 'app/src/main/java/com/pinskin/lsp/KeyStyler.java' <<'PINSKIN_EOF'
           package com.pinskin.lsp;
 
+          import android.animation.AnimatorSet;
+          import android.animation.ObjectAnimator;
+          import android.animation.StateListAnimator;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.Outline;
@@ -778,6 +787,8 @@ jobs:
           import android.view.View;
           import android.view.ViewGroup;
           import android.view.ViewOutlineProvider;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
           import android.widget.TextView;
 
           import java.util.ArrayList;
@@ -916,10 +927,32 @@ jobs:
 
                   // Размер, прозрачность, обрезка
                   float small = c.small ? 0.8f : 1f;
-                  key.setScaleX(c.stretchX / 100f * small);
-                  key.setScaleY(c.stretchY / 100f * small);
+                  float bx = c.stretchX / 100f * small;
+                  float by = c.stretchY / 100f * small;
+                  key.setScaleX(bx);
+                  key.setScaleY(by);
+                  if (c.pressAnim) {
+                      // Нажатие: кнопка быстро вырастает, при отпускании пружинисто возвращается
+                      float pk = 1f + Math.max(4, Math.min(30, c.pressPop)) / 100f;
+                      AnimatorSet dnSet = new AnimatorSet();
+                      dnSet.playTogether(ObjectAnimator.ofFloat(key, View.SCALE_X, bx * pk),
+                              ObjectAnimator.ofFloat(key, View.SCALE_Y, by * pk));
+                      dnSet.setDuration(90);
+                      dnSet.setInterpolator(new DecelerateInterpolator());
+                      AnimatorSet upSet = new AnimatorSet();
+                      upSet.playTogether(ObjectAnimator.ofFloat(key, View.SCALE_X, bx),
+                              ObjectAnimator.ofFloat(key, View.SCALE_Y, by));
+                      upSet.setDuration(260);
+                      upSet.setInterpolator(new OvershootInterpolator(2.5f));
+                      StateListAnimator sla = new StateListAnimator();
+                      sla.addState(new int[]{android.R.attr.state_pressed}, dnSet);
+                      sla.addState(new int[]{}, upSet);
+                      key.setStateListAnimator(sla);
+                  } else {
+                      key.setStateListAnimator(null);
+                  }
                   key.setAlpha(c.opacity / 100f);
-                  if (c.noClip) {
+                  if (c.noClip || c.pressAnim) {
                       View cur = key;
                       for (int i = 0; i < 4 && cur.getParent() instanceof ViewGroup; i++) {
                           ViewGroup p = (ViewGroup) cur.getParent();
@@ -1182,6 +1215,14 @@ jobs:
                   sw("Формат small (кнопки меньше на 20%)", Cfg.K_SMALL, c.small);
                   sw("Выключить обрезку (кнопки могут выходить за рамку)", Cfg.K_NOCLIP, c.noClip);
                   sw("Скрыть буквы под цифрами", Cfg.K_HIDE, c.hideLetters);
+
+                  card("Анимация нажатия");
+                  sw("Анимация нажатия кнопок", Cfg.K_PRESS_ANIM, c.pressAnim);
+                  seek("Насколько выдвигается", Cfg.K_PRESS_POP, 4, 30, c.pressPop, "%");
+                  TextView animHint = tv("Кнопка чуть вырастает при нажатии и пружинит назад. "
+                          + "Попробуй: нажми на цифру в превью выше.", 12, TEXT2, false);
+                  animHint.setPadding(0, dp(4), 0, 0);
+                  cur.addView(animHint);
 
                   card("Своя картинка на кнопках");
                   sw("Использовать картинку вместо цвета", Cfg.K_USE_IMG, c.useImage);
@@ -1749,6 +1790,7 @@ jobs:
                       inner.addView(digit);
                       inner.addView(letters);
                       key.addView(inner, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+                      key.setClickable(true);   // чтобы в превью можно было попробовать анимацию нажатия
                       keys.add(key);
                       grid.addView(key, lp);
                   }
