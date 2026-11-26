@@ -841,19 +841,19 @@ jobs:
                   // Текст
                   if (digit != null) {
                       // Подмена надписи (ввод кнопки не меняется: NumPadKey шлёт свою цифру)
-                      String orig = ORIG_TEXT.get(digit);
-                      if (orig == null) {
+                      String origText = ORIG_TEXT.get(digit);
+                      if (origText == null) {
                           CharSequence t0 = digit.getText();
                           if (t0 != null && t0.length() == 1 && Character.isDigit(t0.charAt(0))) {
-                              orig = t0.toString();
-                              ORIG_TEXT.put(digit, orig);
+                              origText = t0.toString();
+                              ORIG_TEXT.put(digit, origText);
                           }
                       }
-                      if (orig != null) {
-                          String show = orig;
+                      if (origText != null) {
+                          String show = origText;
                           if (c.hideDigits) show = "";
                           if (c.customLabels) {
-                              int di = orig.charAt(0) - '0';
+                              int di = origText.charAt(0) - '0';
                               if (di >= 0 && di <= 9 && c.labels[di] != null && !c.labels[di].isEmpty()) show = c.labels[di];
                           }
                           if (!show.contentEquals(digit.getText())) digit.setText(show);
