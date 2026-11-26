@@ -30,8 +30,8 @@ jobs:
                   applicationId 'com.pinskin.lsp'
                   minSdk 26
                   targetSdk 33
-                  versionCode 4
-                  versionName '1.3'
+                  versionCode 5
+                  versionName '1.4'
               }
               buildTypes {
                   release { minifyEnabled false }
@@ -182,6 +182,8 @@ jobs:
 
               public static final String K_HIDE_DIGITS = "hideDigits";
               public static final String K_CUSTOM_LBL = "customLabels";
+              public static final String K_KEYIMG_ON = "keyImgOn";
+              public static final String K_KEYIMG = "kimg";      // kimg0..kimg9: своя картинка на кнопке цифры
               public static final String K_LBL = "lbl";          // lbl0..lbl9: своя надпись вместо цифры (до 2 знаков)
 
               public boolean enabled, small, noClip, hideLetters, useImage;
@@ -192,6 +194,8 @@ jobs:
               public String ovImage;
               public boolean hideDigits, customLabels;
               public final String[] labels = new String[10];
+              public boolean keyImgOn;
+              public final String[] keyImages = new String[10];
 
               interface Source {
                   boolean b(String k, boolean d);
@@ -211,7 +215,12 @@ jobs:
                   return from(new Source() {
                       public boolean b(String k, boolean d) { return bd.getBoolean(k, d); }
                       public int i(String k, int d) { return bd.getInt(k, d); }
-                      public String s(String k, String d) { String v = bd.getString(k); return v == null ? d : v; }
+                      public String s(String k, String d) {
+                          String v = bd.getString(k);
+                          if (v != null) return v;
+                          byte[] raw = bd.getByteArray(k);   // картинки провайдер отдаёт байтами: так легче для Binder
+                          return raw != null ? android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP) : d;
+                      }
                   });
               }
 
@@ -239,6 +248,8 @@ jobs:
                   c.hideDigits = sp.b(K_HIDE_DIGITS, false);
                   c.customLabels = sp.b(K_CUSTOM_LBL, false);
                   for (int i = 0; i < 10; i++) c.labels[i] = sp.s(K_LBL + i, "");
+                  c.keyImgOn = sp.b(K_KEYIMG_ON, true);
+                  for (int i = 0; i < 10; i++) c.keyImages[i] = sp.s(K_KEYIMG + i, "");
                   return c;
               }
 
@@ -446,6 +457,7 @@ jobs:
           import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.util.Base64;
 
           import java.util.Map;
 
@@ -464,7 +476,15 @@ jobs:
                           Object v = e.getValue();
                           if (v instanceof Boolean) out.putBoolean(e.getKey(), (Boolean) v);
                           else if (v instanceof Integer) out.putInt(e.getKey(), (Integer) v);
-                          else if (v instanceof String) out.putString(e.getKey(), (String) v);
+                          else if (v instanceof String) {
+                              String key = e.getKey();
+                              if (key.equals(Cfg.K_IMG) || key.equals(Cfg.K_OV_IMG) || key.startsWith(Cfg.K_KEYIMG)) {
+                                  try { out.putByteArray(key, Base64.decode((String) v, Base64.NO_WRAP)); }
+                                  catch (IllegalArgumentException ignored) { }
+                              } else {
+                                  out.putString(key, (String) v);
+                              }
+                          }
                       }
                       diag.edit().putLong("lastHit", System.currentTimeMillis())
                               .putInt("hits", diag.getInt("hits", 0) + 1).apply();
@@ -761,29 +781,47 @@ jobs:
           import android.widget.TextView;
 
           import java.util.ArrayList;
+          import java.util.LinkedHashMap;
           import java.util.List;
+          import java.util.Map;
           import java.util.WeakHashMap;
 
           /** Оформляет одну кнопку клавиатуры. Один и тот же код для превью и для SystemUI. */
           public final class KeyStyler {
               private static final WeakHashMap<TextView, Float> ORIG_SIZE = new WeakHashMap<>();
               private static final WeakHashMap<TextView, String> ORIG_TEXT = new WeakHashMap<>();
-              private static String cachedB64 = "";
-              private static Bitmap cachedBmp;
+              private static final LinkedHashMap<String, Bitmap> CACHE = new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+                  @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) { return size() > 14; }
+              };
 
               private KeyStyler() {}
 
               private static synchronized Bitmap bitmap(String b64) {
                   if (b64 == null || b64.isEmpty()) return null;
-                  if (b64.equals(cachedB64)) return cachedBmp;
+                  Bitmap hit = CACHE.get(b64);
+                  if (hit != null) return hit;
                   try {
                       byte[] raw = Base64.decode(b64, Base64.NO_WRAP);
-                      cachedBmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                      Bitmap b = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                      if (b != null) CACHE.put(b64, b);
+                      return b;
                   } catch (Throwable t) {
-                      cachedBmp = null;
+                      return null;
                   }
-                  cachedB64 = b64;
-                  return cachedBmp;
+              }
+
+              /** Исходная цифра кнопки (запоминается при первой встрече, потом подмена надписи её не ломает). */
+              private static String origOf(TextView digit) {
+                  if (digit == null) return null;
+                  String o = ORIG_TEXT.get(digit);
+                  if (o == null) {
+                      CharSequence t0 = digit.getText();
+                      if (t0 != null && t0.length() == 1 && Character.isDigit(t0.charAt(0))) {
+                          o = t0.toString();
+                          ORIG_TEXT.put(digit, o);
+                      }
+                  }
+                  return o;
               }
 
               private static void collect(View v, List<TextView> out) {
@@ -816,6 +854,14 @@ jobs:
                   // Фон кнопки
                   final int shape = c.shape;
                   Bitmap bmp = c.useImage ? bitmap(c.imageB64) : null;
+                  String keyOrig = origOf(digit);
+                  if (c.keyImgOn && keyOrig != null) {
+                      int kd = keyOrig.charAt(0) - '0';
+                      if (kd >= 0 && kd <= 9 && c.keyImages[kd] != null && !c.keyImages[kd].isEmpty()) {
+                          Bitmap kb = bitmap(c.keyImages[kd]);
+                          if (kb != null) bmp = kb;
+                      }
+                  }
                   if (bmp != null) {
                       key.setBackground(new BitmapDrawable(key.getResources(), bmp));
                       key.setOutlineProvider(new ViewOutlineProvider() {
@@ -934,6 +980,7 @@ jobs:
           public class MainActivity extends Activity {
               private static final int REQ_IMG = 11;
               private static final int REQ_OV_IMG = 12;
+              private static final int REQ_KEY_BASE = 100;   // 100..109: картинка для кнопки цифры
               private static final int ACCENT = 0xFFFF3B5C;
               private static final int TEXT1 = 0xFFF5F5F7;
               private static final int TEXT2 = 0x99FFFFFF;
@@ -946,6 +993,8 @@ jobs:
               private TextView diagView;
               private OverlayLayer overlayLayer;
               private View previewCard;
+              private final ImageView[] keyThumbs = new ImageView[10];
+              private final TextView[] keyThumbTxt = new TextView[10];
               private TextView[] shapeChips;
               private final View[] pages = new View[2];
               private final LinearLayout[] cols = new LinearLayout[2];
@@ -1108,6 +1157,21 @@ jobs:
                       for (int d = 0; d <= 9; d++) e.remove(Cfg.K_LBL + d);
                       e.putBoolean(Cfg.K_CUSTOM_LBL, false).putBoolean(Cfg.K_HIDE_DIGITS, false).apply();
                       recreate();
+                  });
+
+                  card("Картинки на отдельных кнопках");
+                  sw("Показывать картинки на кнопках", Cfg.K_KEYIMG_ON, c.keyImgOn);
+                  TextView kiHint = tv("Нажми на кнопку, чтобы выбрать для неё картинку из галереи. "
+                          + "Долгое нажатие убирает картинку.", 12, TEXT2, false);
+                  kiHint.setPadding(0, dp(4), 0, dp(6));
+                  cur.addView(kiHint);
+                  keyImageGrid();
+                  gbtn("Убрать все картинки кнопок", 0, v -> {
+                      SharedPreferences.Editor e = sp.edit();
+                      for (int d = 0; d <= 9; d++) e.remove(Cfg.K_KEYIMG + d);
+                      e.apply();
+                      for (int d = 0; d <= 9; d++) updateThumb(d);
+                      refresh();
                   });
 
                   card("Размер и прозрачность");
@@ -1459,6 +1523,73 @@ jobs:
                   cur.addView(row);
               }
 
+              // ====================================================================== per-key images
+              private void keyImageGrid() {
+                  GridLayout g = new GridLayout(this);
+                  g.setColumnCount(3);
+                  int[] order = {1, 2, 3, 4, 5, 6, 7, 8, 9, -1, 0, -1};
+                  for (int d : order) {
+                      GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+                      lp.width = dp(72);
+                      lp.height = dp(72);
+                      lp.setMargins(dp(5), dp(5), dp(5), dp(5));
+                      if (d < 0) { g.addView(new View(this), lp); continue; }
+                      final int digit = d;
+                      FrameLayout cell = new FrameLayout(this);
+                      cell.setBackground(new GlassDrawable(dpf(22), dpf(1f), 0));
+                      ImageView iv = new ImageView(this);
+                      iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      iv.setOutlineProvider(new ViewOutlineProvider() {
+                          @Override public void getOutline(View x, Outline o) {
+                              o.setRoundRect(0, 0, x.getWidth(), x.getHeight(), x.getWidth() * 0.3f);
+                          }
+                      });
+                      iv.setClipToOutline(true);
+                      cell.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                      TextView lbl = tv(String.valueOf(d), 22, TEXT2, true);
+                      lbl.setGravity(Gravity.CENTER);
+                      cell.addView(lbl, new FrameLayout.LayoutParams(-1, -1));
+                      keyThumbs[d] = iv;
+                      keyThumbTxt[d] = lbl;
+                      cell.setOnClickListener(v -> {
+                          Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                          i.setType("image/*");
+                          startActivityForResult(i, REQ_KEY_BASE + digit);
+                      });
+                      cell.setOnLongClickListener(v -> {
+                          sp.edit().remove(Cfg.K_KEYIMG + digit).apply();
+                          updateThumb(digit);
+                          refresh();
+                          return true;
+                      });
+                      pressable(cell);
+                      g.addView(cell, lp);
+                      updateThumb(d);
+                  }
+                  LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-2, -2);
+                  glp.gravity = Gravity.CENTER_HORIZONTAL;
+                  cur.addView(g, glp);
+              }
+
+              private void updateThumb(int d) {
+                  if (keyThumbs[d] == null) return;
+                  Bitmap bm = null;
+                  String b64 = sp.getString(Cfg.K_KEYIMG + d, "");
+                  if (b64 != null && !b64.isEmpty()) {
+                      try {
+                          byte[] raw = Base64.decode(b64, Base64.NO_WRAP);
+                          bm = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                      } catch (Throwable ignored) { }
+                  }
+                  if (bm != null) {
+                      keyThumbs[d].setImageBitmap(bm);
+                      keyThumbTxt[d].setVisibility(View.GONE);
+                  } else {
+                      keyThumbs[d].setImageDrawable(null);
+                      keyThumbTxt[d].setVisibility(View.VISIBLE);
+                  }
+              }
+
               // ====================================================================== custom labels
               private void labelGrid() {
                   GridLayout g = new GridLayout(this);
@@ -1653,6 +1784,12 @@ jobs:
                           String b64 = encodeOverlay(data.getData());
                           sp.edit().putString(Cfg.K_OV_IMG, b64).putBoolean(Cfg.K_OV_ENABLED, true).apply();
                           recreate();
+                      } else if (req >= REQ_KEY_BASE && req < REQ_KEY_BASE + 10) {
+                          int dg = req - REQ_KEY_BASE;
+                          String kb64 = encodeKeyImage(data.getData());
+                          sp.edit().putString(Cfg.K_KEYIMG + dg, kb64).apply();
+                          updateThumb(dg);
+                          refresh();
                       }
                   } catch (Exception e) {
                       Toast.makeText(this, "Не удалось прочитать картинку", Toast.LENGTH_LONG).show();
@@ -1691,6 +1828,36 @@ jobs:
                       if (b64.length() <= 150000 || side == 192) return b64;
                   }
                   throw new Exception("too big");
+              }
+
+              /** Картинка для одной кнопки: квадрат до 128 px, мало байт (ограничение Binder). */
+              @SuppressWarnings("deprecation")
+              private String encodeKeyImage(Uri u) throws Exception {
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  try (InputStream in = getContentResolver().openInputStream(u)) {
+                      BitmapFactory.decodeStream(in, null, o);
+                  }
+                  int big = Math.max(o.outWidth, o.outHeight);
+                  int sample = 1;
+                  while (big / (sample * 2) >= 256) sample *= 2;
+                  BitmapFactory.Options o2 = new BitmapFactory.Options();
+                  o2.inSampleSize = sample;
+                  Bitmap bmp;
+                  try (InputStream in = getContentResolver().openInputStream(u)) {
+                      bmp = BitmapFactory.decodeStream(in, null, o2);
+                  }
+                  if (bmp == null) throw new Exception("decode failed");
+                  String last = "";
+                  for (int side : new int[]{128, 112, 96, 80}) {
+                      Bitmap sq = ThumbnailUtils.extractThumbnail(bmp, side, side);
+                      ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                      if (bmp.hasAlpha()) sq.compress(Bitmap.CompressFormat.WEBP, 85, bo);
+                      else sq.compress(Bitmap.CompressFormat.JPEG, 85, bo);
+                      last = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                      if (last.length() <= 16000) break;
+                  }
+                  return last;
               }
 
               private String encode(Uri u) throws Exception {
